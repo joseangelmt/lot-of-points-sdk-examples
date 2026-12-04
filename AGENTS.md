@@ -23,7 +23,7 @@ store. Follow section 8 ("How to help a non-programmer") for how to work with th
 - This repository shows two kinds of extension: a Python file (`.py`) and a native 64-bit Windows dynamic-link library
   (DLL, `.dll`) written in C++.
 - This repository targets SDK version 0.8: `include/lop_sdk.h` defines `LOP_SDK_API_VERSION` as `LOP_SDK_MAKE_API_VERSION(0, 8)`.
-  lop 1.0.33 and later load extensions built with SDK 0.8, 0.7 and 0.6. lop 1.0.31 loads only SDK 0.7 and 0.6 and does
+  lop 1.0.32 and later load extensions built with SDK 0.8, 0.7 and 0.6. lop 1.0.31 loads only SDK 0.7 and 0.6 and does
   not load `lop_examples.dll` built from these headers (`README.md`). Ask the user which lop version is installed before
   building anything.
 
@@ -59,7 +59,7 @@ library besides numpy?"
 | | Python (`.py`) | C or C++ DLL |
 |---|---|---|
 | Libraries | The interpreter embedded in lop is 64-bit CPython 3.13 with `numpy` and no `pip` (help page `python`). | Native 64-bit libraries: lop loads the dependency DLLs of your DLL from the DLL's own folder (`c-cpp/instalar-y-comprobar`). |
-| Tools needed | A text editor and lop. | Visual Studio 2026 with the C++ desktop workload and CMake 3.20 or later (`README.md`). |
+| Tools needed | A text editor and lop. | Visual Studio 2026 with the C++ desktop workload, and a CMake that has the `Visual Studio 18 2026` generator (the CMake installed with Visual Studio 2026 has it). |
 | Edit and test cycle | Copy the file, restart lop. | Build, close lop, copy the DLL, start lop. |
 | Style of the examples | Array operations over whole tile columns with numpy (`python/height_classifier.py`). | Loops over the points of a tile (`cpp/height_classifier.cpp`). |
 | Examples here | `python/` | `cpp/` |
@@ -126,7 +126,8 @@ The C++ and Python commands with the same name behave the same. The examples con
 
 ### 5.2 Build and run the C++ examples
 
-Requirements: Visual Studio 2026 with the C++ desktop workload, and CMake 3.20 or later, for x64.
+Requirements: Visual Studio 2026 with the C++ desktop workload, and a CMake that has the `Visual Studio 18 2026` generator
+(the CMake installed with Visual Studio 2026 has it), for x64.
 
 ```powershell
 cmake -S cpp -B build -G "Visual Studio 18 2026" -A x64
@@ -142,8 +143,8 @@ The output is `build\Release\lop_examples.dll`. The `ctest` command runs `camera
 3. Start lop. Open **Settings**, select **Extensions**, and check that the extension and its commands are enabled.
 4. Open a cloud and click the command button. Read **Output**.
 
-lop loads DLLs from `%AppData%\lop\algorithms` first and then from the `algorithms` folder next to the lop executable,
-in alphabetical order inside each folder. lop keeps the first valid declaration of each command identifier.
+lop loads DLLs from `%AppData%\lop\algorithms` first, then from the `algorithms` folder next to the lop executable, then
+from the folders of the installed store extension versions, in alphabetical order (case-insensitive) inside each folder. lop keeps the first valid declaration of each command identifier.
 Keep the DLL file name stable: lop identifies an extension by its file name and keeps its enabled state under that name.
 
 ### 5.3 Create a new classifier from the examples
@@ -443,8 +444,9 @@ Data and files:
 - A native extension is a 64-bit DLL. Do not build 32-bit.
 - The DLL must be compiled with a header version that the installed lop accepts (see section 1). Do not edit `lop_sdk.h`
   or `sdk.hpp`.
-- Keep commands cancellable: poll `cancelled()` periodically in point-processing loops and return when cancellation is requested. When the user closes lop, lop
-  requests cancellation and waits up to 3 seconds for command threads before it ends them.
+- Keep commands cancellable: poll `cancelled()` periodically in point-processing loops and return when cancellation is requested. When the user closes lop with background
+  tasks running and confirms the cancellation, lop requests cancellation of the tasks and waits at most 3 seconds for them
+  to finish; tasks still running then end with the process.
 - F1 on an active command opens `https://www.digi21.net/Ayuda/p/<command id>` (comment in `lop_sdk.h`). A page exists only if
   Digi21 published one for that identifier.
 
@@ -477,9 +479,10 @@ Source: help page `publicar-en-la-tienda`. The store is at lotofpoints.xyz. User
 **Store**. Digi21 approves each developer and reviews each version before publishing it.
 
 1. Register as a developer. Sign in at `https://lotofpoints.xyz/DesarrolladoresExtensiones` (page footer: **Developers** >
-   **Publish an extension**). Enter a public name and a prefix: lowercase letters, digits and hyphens, for example
-   `my-lab`. The prefix starts your extension and module identifiers and cannot be changed. The prefixes `lop`, `digi21`,
-   `digi3d`, `mdtopx` and others are reserved. Wait for Digi21 to approve the request. Only the user can do this step.
+   **Publish an extension**). Enter a public name and a prefix of 2 to 40 characters: lowercase letters and digits, with
+   single hyphens between words, for example `my-lab`. The prefix starts your extension and module identifiers and cannot be changed. The prefixes `lop`, `digi21`,
+   `digi3d`, `mdtopx`, `acopios`, `argos`, `tienda` and `studio`, and every prefix that starts with one of them followed by
+   `-`, are reserved. Wait for Digi21 to approve the request. Only the user can do this step.
 2. Create the extension in the developer portal. Its identifier is the prefix, a dot and a name (`my-lab.classifier`), at
    most 100 characters. Choose the program (Lot Of Points); this cannot be changed later. Add name, summary, description and
    instructions in Markdown (embedded HTML is shown as text), and an icon: a square PNG, JPEG, GIF or WebP of at least
@@ -498,7 +501,7 @@ Source: help page `publicar-en-la-tienda`. The store is at lotofpoints.xyz. User
    - Limits: 200 MiB for the ZIP, 5,000 entries (files and folders), 1 gibibyte (GiB) uncompressed. It must contain at least
      one `.dll` or `.py` file.
 5. Submit the version for review on the extension page: version `major.minor.revision` (written `mayor.menor.revisión` in the help page),
-   higher than every existing version; the minimum lop version (1.0.33 for an extension built with SDK 0.8); release notes in Markdown; the **Beta version** checkbox if it is a beta. Choose the ZIP and click
+   higher than every existing version; the minimum lop version (1.0.32 for an extension built with SDK 0.8); release notes in Markdown; the **Beta version** checkbox if it is a beta. Choose the ZIP and click
    **Upload and submit for review**. If the review rejects it, the page shows the reason and you can upload another ZIP.
 6. Beta versions: the same version format, reviewed the same way, offered only to users who choose to receive betas.
    **Publish as stable version** on a published beta skips a new review. To give a beta to specific people only, publish it
@@ -510,7 +513,7 @@ Source: help page `publicar-en-la-tienda`. The store is at lotofpoints.xyz. User
    The help page does not mention code signing (Authenticode) of the DLL by the developer, so do not promise it.
    If Digi21 withdraws a version, the store stops delivering it and lop stops loading it.
 
-The help page says that the ZIP DLLs export `lop_register_commands`, the registration function of SDK 0.2. lop 1.0.33
+The help page says that the ZIP DLLs export `lop_register_commands`, the registration function of SDK 0.2. lop 1.0.32
 loads only DLLs that export `lop_register_extension`, the function that `LOP_SDK_EXTENSION` exports, and logs a warning in
 **Output** for a DLL that exports only `lop_register_commands`.
 
