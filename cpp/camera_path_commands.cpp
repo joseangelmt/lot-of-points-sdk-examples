@@ -324,13 +324,13 @@ namespace
         }
 
         // A mouse-button press or mouse-wheel event finishes playback; returning false lets lop process the event for navigation.
-        bool on_mouse_button_down(lop::MouseButton, lop::ScreenPoint, bool) override
+        bool on_mouse_button_down(lop::MouseButton, lop::PointerPosition const&, bool) override
         {
             finish();
             return false;
         }
 
-        bool on_mouse_wheel(int, lop::ScreenPoint, bool, bool) override
+        bool on_mouse_wheel(int, lop::PointerPosition const&, bool, bool) override
         {
             finish();
             return false;

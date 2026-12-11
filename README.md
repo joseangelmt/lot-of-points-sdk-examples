@@ -6,10 +6,12 @@ same name, so the two implementations can be compared.
 
 ## SDK version
 
-`include/lop_sdk.h` defines `LOP_SDK_API_VERSION` as SDK version 0.8. A lop release that accepts SDK 0.8 loads extensions
-compiled with SDK 0.8, 0.7 and 0.6; lop 1.0.31 loads extensions compiled with SDK 0.7 and 0.6, so it does not load
-`lop_examples.dll` built from these headers. The `record_camera_path` and `play_camera_path` commands use the camera
-functions of SDK 0.8 (`set_view_frame_notices`, `set_camera_pose`, `animate_camera` and `show_banner`).
+`include/lop_sdk.h` defines `LOP_SDK_API_VERSION` as SDK version 0.10. A lop release that accepts SDK 0.10 loads only extensions
+compiled with SDK 0.10, and earlier lop releases do not load `lop_examples.dll` built from these headers. In SDK 0.10 the
+`on_mouse_*` methods receive a `lop::PointerPosition` (`lop.PointerPosition` in Python): the selection ray, the tangent of the half
+angle of the search cone and the located point of the device that points at the scene, the mouse or the right controller of the
+virtual reality headset. The `record_camera_path` and `play_camera_path` commands use the camera functions of SDK 0.8
+(`set_view_frame_notices`, `set_camera_pose`, `animate_camera` and `show_banner`).
 
 ## Repository layout
 

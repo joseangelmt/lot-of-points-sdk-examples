@@ -41,11 +41,21 @@ namespace lop
         double z{};
     };
 
-    // Cursor position in physical pixels of the view, from its top left corner.
-    struct ScreenPoint
+    // Selection ray in world coordinates (see lop_event::pointer_ray_origin and pointer_ray_direction): direction is a unit vector, or
+    // (0, 0, 0) if no document is open or the view has not drawn a frame yet.
+    struct Ray
     {
-        double x{};
-        double y{};
+        Point3 origin{};
+        Point3 direction{};
+    };
+
+    // Selection ray, tangent of the half angle of the search cone and optional point located in the scene for the input of the device that
+    // points at the scene, the mouse or the right controller of the virtual reality headset, in a LOP_EVENT_MOUSE_* (see lop_event::pointer_*).
+    struct PointerPosition
+    {
+        Ray ray{};
+        double search_cone_half_angle_tangent{};
+        std::optional<Point3> located_point;
     };
 
     enum class MouseButton : std::uint32_t
@@ -307,10 +317,12 @@ namespace lop
         using std::runtime_error::runtime_error;
     };
 
-    // The format, the coordinates and the isolation of TaskHost::export_cloud (see lop_export_options).
+    // The format, the coordinates, the isolation and the target coordinate reference system of TaskHost::export_cloud (see lop_export_options).
+    // target_crs_wkt (SDK 0.9) is the definition, in Well-Known Text (WKT) format encoded as UTF-8, of the coordinate reference system of the
+    // written coordinates; when target_crs_wkt is empty, TaskHost::export_cloud writes the coordinates without reprojecting them.
     enum class ExportFormat : std::uint32_t { las = LOP_EXPORT_FORMAT_LAS, laz = LOP_EXPORT_FORMAT_LAZ, e57 = LOP_EXPORT_FORMAT_E57 };
     enum class ExportCoordinates : std::uint32_t { world = LOP_EXPORT_WORLD_COORDINATES, original = LOP_EXPORT_ORIGINAL_COORDINATES };
-    struct ExportOptions { ExportFormat format{ ExportFormat::las }; ExportCoordinates coordinates{ ExportCoordinates::world }; bool only_isolated_points{}; };
+    struct ExportOptions { ExportFormat format{ ExportFormat::las }; ExportCoordinates coordinates{ ExportCoordinates::world }; bool only_isolated_points{}; std::string target_crs_wkt{}; };
 
     // Wraps lop_tile_result for the tile of ProcessTile: classification and deleted return the result columns of the tile, and add_points
     // queues new points for the cloud of the tile (see lop_tile_result::add_points). The tile must be the one that process_tile received.
@@ -886,7 +898,8 @@ namespace lop
             }
         }
 
-        // Loads GeoPackage tables as layers; returns false on cancellation or read failure, with failures reported in the Output panel. Returns
+        // Loads GeoPackage tables as layers; returns false on cancellation, read failure or a load that ends without the file in the Layers
+        // panel (see lop_task_host::load_geopackage), with failures reported in the Output panel. Returns
         // true without reading the file if it is already loaded: to display the updated contents of a rewritten file, call close_geopackage,
         // then call load_geopackage again.
         bool load_geopackage(std::string_view const geopackage_file_path) const
@@ -924,7 +937,9 @@ namespace lop
 
         // Writes the thinned LAS 1.4 file of point format 7 (see lop_task_host::export_thinned_cloud); the cubes are aligned to the origin of the
         // level of detail, which the LAS header stores as its offsets, and the scale factor is the first of 0.0001, 0.001 and 0.01 cloud units per integer unit for which every rounded relative coordinate fits in a
-        // signed 32-bit integer. Returns false on cancellation or failure, with failures reported in the Output panel.
+        // signed 32-bit integer. The output stores the coordinate reference system definition in Well-Known Text (WKT) format that export_cloud stores with world coordinates, if that definition is not empty. Requires the lop.exportacion license,
+        // or the license of a module of the extension valid for the publication date of the extension version, with the exportacion_de_nubes permission in the signed store manifest of the extension (the exportacion_de_nubes permission applies to every export format); unlike export_cloud, it does not
+        // require edits committed by the task. Returns false on cancellation or failure, with failures reported in the Output panel.
         // Throws std::invalid_argument if spacing_cloud_units is non-finite, less than or equal to 0, or greater than
         // std::numeric_limits<float>::max().
         bool export_thinned_cloud(std::uint32_t const cloud_id, double const spacing_cloud_units, std::string_view const las_file_path) const
@@ -1091,12 +1106,13 @@ namespace lop
             return LOP_OK == result;
         }
 
-        // Writes to file_path the cloud with its confirmed edits and its added points (see lop_task_host::export_cloud).
+        // Writes to file_path the cloud with its confirmed edits and its added points (see lop_task_host::export_cloud); when
+        // options.target_crs_wkt is non-empty, export_cloud reprojects the written coordinates to the system described by options.target_crs_wkt.
         // Returns the summary if export_cloud returns LOP_OK; std::nullopt otherwise (lop writes the reason of a failure in the Output panel; a cancellation sets cancellation_reported()).
         [[nodiscard]] std::optional<lop_export_summary> export_cloud(std::uint32_t const cloud_id, std::string const& file_path, ExportOptions const& options = {}) const
         {
             lop_export_options const export_options{ static_cast<std::uint32_t>(options.format), static_cast<std::uint32_t>(options.coordinates),
-                options.only_isolated_points ? 1 : 0 };
+                options.only_isolated_points ? 1 : 0, options.target_crs_wkt.empty() ? nullptr : options.target_crs_wkt.c_str() };
             lop_export_summary summary{};
             auto const result = _host.export_cloud(_host.context, cloud_id, &export_options, file_path.c_str(), &summary);
             if (LOP_CANCELLED == result)
@@ -1106,8 +1122,8 @@ namespace lop
             return summary;
         }
 
-        // Returns std::nullopt if export_cloud would accept the cloud and the format, or the reason in English otherwise (see
-        // lop_task_host::can_export_cloud). After LOP_FAILED or LOP_CANCELLED of can_export_cloud, the reason says so and the Output panel has
+        // Returns std::nullopt if export_cloud would accept the cloud, or the reason in English otherwise (see
+        // lop_task_host::can_export_cloud). The format is only validated as an ExportFormat value; it does not change the answer. If can_export_cloud returns LOP_FAILED or LOP_CANCELLED, the returned reason identifies that result and the Output panel has
         // the cause.
         [[nodiscard]] std::optional<std::string> cannot_export_cloud_reason(std::uint32_t const cloud_id, ExportFormat const format) const
         {
@@ -1118,7 +1134,7 @@ namespace lop
             case LOP_OK:
                 if (0 != allowed)
                     return std::nullopt;
-                return std::string{ reason ? reason : "export_cloud does not accept the cloud and the format" };
+                return std::string{ reason ? reason : "export_cloud does not accept the cloud" };
             case LOP_CANCELLED:
                 _cancellation_reported = true;
                 return std::string{ "can_export_cloud has returned LOP_CANCELLED after a host failure" };
@@ -1900,6 +1916,29 @@ namespace lop
                 throw std::runtime_error{ "set_kept_below_new_commands returned LOP_FAILED" };
         }
 
+        // SDK 0.9. Starts entering the spherical photo of the document whose capture position is the closest to position, in world
+        // coordinates, if that distance does not exceed the spherical photo radius set in lop, and keeps the current view direction (see
+        // lop_command_host::enter_spherical_photo_near). Returns true if lop starts entering a photo (the entry animation may not have
+        // finished); false if no photo is within the spherical photo radius set in lop, no document is open, or the command has finished. Throws
+        // std::invalid_argument, without calling lop, for a nonfinite coordinate.
+        bool enter_spherical_photo_near(Point3 const& position) const
+        {
+            if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))
+                throw std::invalid_argument{ "enter_spherical_photo_near: the coordinates must be finite" };
+            double const xyz[]{ position.x, position.y, position.z };
+            return 0 != _host.enter_spherical_photo_near(_host.context, xyz);
+        }
+
+        // SDK 0.10. With is_requesting == true, the command expects input from the device that points at the scene while it is at the top of
+        // the command stack, also when no ask_point, ask_cloud_point or ask_geometry is pending: lop draws the ray of the right controller of
+        // the virtual reality headset and calls Command::on_mouse_* for its input (see lop_command_host::set_requesting_pointer_input). The
+        // initial value is false. Throws std::runtime_error after finish.
+        void set_requesting_pointer_input(bool const is_requesting) const
+        {
+            if (LOP_OK != _host.set_requesting_pointer_input(_host.context, is_requesting ? 1 : 0))
+                throw std::runtime_error{ "set_requesting_pointer_input returned LOP_FAILED" };
+        }
+
     private:
         detail::Instance& _instance;
         lop_command_host const& _host;
@@ -2020,11 +2059,12 @@ namespace lop
         virtual Task<> on_start() { co_return; }
         virtual void on_set_focus() {}
         virtual void on_lost_focus() {}
-        virtual bool on_mouse_button_down(MouseButton, ScreenPoint, bool /*double_click*/) { return false; }
-        virtual bool on_mouse_button_up(MouseButton, ScreenPoint) { return false; }
-        virtual bool on_mouse_move(ScreenPoint, bool /*is_any_mouse_button_pressed*/) { return false; }
-        // delta uses Windows units: 120 per notch, positive away from the user.
-        virtual bool on_mouse_wheel(int /*delta*/, ScreenPoint, bool /*control*/, bool /*shift*/) { return false; }
+        // The mouse events receive the position of the mouse or of the right controller of the virtual reality headset (see PointerPosition).
+        virtual bool on_mouse_button_down(MouseButton, PointerPosition const&, bool /*double_click*/) { return false; }
+        virtual bool on_mouse_button_up(MouseButton, PointerPosition const&) { return false; }
+        virtual bool on_mouse_move(PointerPosition const&, bool /*is_any_mouse_button_pressed*/) { return false; }
+        // delta uses Windows units: 120 per notch, positive away from the user or with the right thumbstick pushed forward.
+        virtual bool on_mouse_wheel(int /*delta*/, PointerPosition const&, bool /*control*/, bool /*shift*/) { return false; }
         // If the command does not consume Esc, lop finishes it.
         virtual bool on_key_down(Key) { return false; }
         // Called when the user activates a control bound to Actions[action] of the panel of this command (lop_command_panel); a coroutine
@@ -2234,7 +2274,13 @@ namespace lop
 
             int dispatch(lop_event const& event)
             {
-                ScreenPoint const position{ event.x, event.y };
+                PointerPosition const position{
+                    { { event.pointer_ray_origin[0], event.pointer_ray_origin[1], event.pointer_ray_origin[2] },
+                        { event.pointer_ray_direction[0], event.pointer_ray_direction[1], event.pointer_ray_direction[2] } },
+                    event.pointer_search_cone_half_angle_tangent,
+                    0 != event.has_pointer_located_point
+                        ? std::optional<Point3>{ Point3{ event.pointer_located_point[0], event.pointer_located_point[1], event.pointer_located_point[2] } }
+                        : std::nullopt };
                 switch (event.type)
                 {
                 case LOP_EVENT_START:

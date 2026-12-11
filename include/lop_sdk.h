@@ -21,7 +21,7 @@ extern "C" {
 #define LOP_SDK_MAKE_API_VERSION(major, minor) ((uint32_t)(((uint32_t)(major) << 16) | (uint32_t)(minor)))
 #define LOP_SDK_API_VERSION_MAJOR(version) ((uint32_t)(version) >> 16)
 #define LOP_SDK_API_VERSION_MINOR(version) ((uint32_t)(version) & 0xFFFFu)
-#define LOP_SDK_API_VERSION LOP_SDK_MAKE_API_VERSION(0, 8)
+#define LOP_SDK_API_VERSION LOP_SDK_MAKE_API_VERSION(0, 10)
 
 #ifdef _WIN32
 #define LOP_SDK_EXPORT __declspec(dllexport)
@@ -84,7 +84,7 @@ typedef struct lop_point
     uint32_t cloud_id;          /* Identifies an open cloud with a nonzero ID; opening or closing other clouds preserves the ID.
      * Closing and reopening this cloud assigns a new ID. */
     uint16_t intensity;         /* Contains intensity reconstructed on the original scale from the stored normalized value and the cloud maximum. */
-    uint8_t classification;     /* Includes confirmed classification edits; see lop_point_block::classification for LAS point formats 0-5. */
+    uint8_t classification;     /* Includes confirmed classification edits; for LAS point formats 0-5, see LOP_FIELD_CLASSIFICATION_FLAGS. */
     uint8_t return_number;      /* 1-15; 0 if the file does not have it */
     uint8_t number_of_returns;  /* 1-15; 0 if the file does not have it */
     uint8_t red;                /* 0-255; 0 if the cloud has no colour */
@@ -121,13 +121,14 @@ typedef struct lop_points
 /* Identifies stored optional attributes in lop_cloud::extra_fields; process_tiles loads the fields requested by required_extra_fields. */
 #define LOP_FIELD_GPS_TIME              (1u << 0)
 #define LOP_FIELD_POINT_SOURCE_ID       (1u << 1)
-/* SDK 0.8. The level of detail stores the classification flags (LOP_CLASSIFICATION_FLAG_*) apart from the class: clouds whose original is a
- * LAS or LAZ file of point formats 6 to 10, and the points of add_points. A level of detail created before lop stored the attributes of each
- * point (.index.atributos) lacks this field; recreating the level of detail adds it. A cloud whose original is a LAS or LAZ file of point
- * formats 0 to 5 lacks this field: its classification is the whole classification byte, with the class in bits 0-4 and the synthetic,
- * key-point and withheld flags in bits 5-7, both when lop reads the original file and when it reads the level of detail. For point formats
- * 6 to 10, classification is the 8-bit class and the flags are in the classification_flags columns. E57, PTX, PTS and PCD clouds lack this
- * field. */
+/* SDK 0.8. The cloud keeps the classification flags (LOP_CLASSIFICATION_FLAG_*) apart from the class, and the classification columns contain
+ * only the class, in: clouds whose original is a LAS or LAZ file of point formats 6 to 10; clouds of point formats 0 to 5 that lop reads as
+ * class and flags (LAS 1.1 to 1.4: the class in bits 0-4; synthetic, key-point and withheld in bits 5-7; no overlap flag); and the points of
+ * add_points of those clouds. A cloud of point formats 0 to 5 that lop reads with the whole classification byte as an 8-bit class (LAS 1.0,
+ * files whose Generating Software starts with "MDTopX", or the choice of the user in the Layers panel) lacks this field, like E57, PTX, PTS
+ * and PCD clouds. For a LAS or LAZ cloud read with whole-byte classification, the classification columns contain the whole byte. A level of
+ * detail created before lop stored the attributes of each point (.index.atributos) lacks this field; for LAS or LAZ clouds read as class and
+ * flags, recreating that level of detail adds LOP_FIELD_CLASSIFICATION_FLAGS. */
 #define LOP_FIELD_CLASSIFICATION_FLAGS  (1u << 2)
 
 /* Describes an open cloud at the time of the clouds call or request. */
@@ -152,7 +153,7 @@ typedef struct lop_cloud
                                           horizontal component is local. */
     double horizontal_metres_per_unit; /* Contains the metres per unit of X and Y; 0 if the unit is angular or the horizontal component is local. */
     char const* vertical_unit_name;    /* Contains the unit of Z; empty if the system has no vertical component or the vertical component is
-                                          local. */
+                                          local. In a geographic 3D system, Z is the ellipsoidal height and the unit is that of the height axis. */
     double vertical_metres_per_unit;   /* Contains the metres per unit of Z; 0 if the system has no vertical component or the vertical
                                           component is local. */
     int vertical_axis_points_down;     /* Nonzero indicates a depth: Z values increase in the downward direction. */
@@ -182,7 +183,7 @@ typedef struct lop_tile
     double const* z;
     uint64_t const* original_point_index;   /* Each element is LOP_UNKNOWN_ORIGINAL_POINT_INDEX if the cloud has no stored original indices. */
     uint16_t const* intensity;
-    uint8_t const* classification;          /* Includes confirmed classification edits. */
+    uint8_t const* classification;          /* Includes confirmed classification edits; for LAS point formats 0-5, see LOP_FIELD_CLASSIFICATION_FLAGS. */
     uint8_t const* return_number;
     uint8_t const* number_of_returns;
     uint8_t const* red;
@@ -216,7 +217,9 @@ typedef struct lop_added_points
     double const* x;
     double const* y;
     double const* z;
-    uint8_t const* classification;          /* [0] 0-255; a LAS file of point formats 0-5 cannot store classes above 31. */
+    uint8_t const* classification;          /* [0] 0-255. In a cloud of LAS point formats 0-5 that lacks LOP_FIELD_CLASSIFICATION_FLAGS, lop keeps
+                                             * classification_flags in the added points and writes them when it exports to LAS 1.4. Exporting a
+                                             * class above 31 to LAS point formats 0-5 makes the export a LAS 1.4 file. */
     uint8_t const* classification_flags;    /* [LOP_CLASSIFICATION_FLAG_SYNTHETIC] Bits 0-3 as LOP_CLASSIFICATION_FLAG_*; bits 4-7 must be 0. */
     uint16_t const* intensity;              /* [0] On the original scale, like lop_point::intensity. The exported LAS file keeps the value;
                                              * lop_tile, lop_points and the view use the intensity maximum of the cloud, so a value above that
@@ -307,11 +310,12 @@ typedef struct lop_point_block
     uint64_t const* original_point_index;   /* Like lop_point::original_point_index; LOP_UNKNOWN_ORIGINAL_POINT_INDEX if the cloud has no stored indices. */
     uint16_t const* intensity;              /* The value of the original file when from_level_of_detail is zero; the value reconstructed like
                                              * lop_tile::intensity otherwise. */
-    uint8_t const* classification;          /* For a cloud whose original is a LAS or LAZ file of point formats 0 to 5, the whole classification
-                                             * byte: the class in bits 0-4 and the synthetic, key-point and withheld flags in bits 5-7, both from
-                                             * the original file and from the level of detail. For point formats 6 to 10, the 8-bit class; the
-                                             * flags are in classification_flags. A confirmed classification edit replaces the value with the
-                                             * assigned class, and the points of add_points have the class that add_points received. */
+    uint8_t const* classification;          /* Like lop_tile::classification, the class from the original file or from the level of detail: in a
+                                             * cloud with LOP_FIELD_CLASSIFICATION_FLAGS (point formats 6 to 10, or formats 0 to 5 read as class
+                                             * and flags) the flags are in classification_flags; in a cloud of formats 0 to 5 that lacks that field,
+                                             * the column contains the whole classification byte as an 8-bit class. A confirmed classification edit
+                                             * replaces the class and keeps the flags, and the points of add_points have the class that add_points
+                                             * received. */
     uint8_t const* return_number;
     uint8_t const* number_of_returns;
     uint8_t const* red;                     /* 0-255, like lop_tile::red: the colour of the original file scaled with the colour factor that lop
@@ -355,7 +359,8 @@ typedef struct lop_point_changes
     uint64_t point_count;
     uint64_t const* original_point_index;   /* Required: the point of each change, like lop_point::original_point_index; each value below
                                              * original_point_count + added_point_count of the cloud, without repetitions. */
-    uint8_t const* classification;          /* NULL keeps the classes; otherwise the new class of each point that the change does not delete. */
+    uint8_t const* classification;          /* NULL keeps the classes; otherwise the new class of each point that the change does not delete.
+                                             * A class edit keeps the classification flags of the point (see LOP_FIELD_CLASSIFICATION_FLAGS). */
     uint8_t const* deleted;                 /* NULL deletes nothing; otherwise a nonzero element deletes the point and 0 leaves the point's deletion state unchanged. */
 } lop_point_changes;
 
@@ -417,6 +422,8 @@ typedef struct lop_export_options
     uint32_t format;                /* LOP_EXPORT_FORMAT_* */
     uint32_t coordinates;           /* LOP_EXPORT_*_COORDINATES */
     int only_isolated_points;       /* Nonzero writes only the points inside the isolation; zero ignores the isolation. */
+    char const* target_crs_wkt;     /* SDK 0.9. UTF-8 Well-Known Text (WKT) of the coordinate reference system of the written coordinates. NULL or "" writes the
+                                     * coordinates in the system of the coordinates selected by coordinates, without reprojecting. */
 } lop_export_options;
 
 typedef struct lop_export_summary
@@ -482,7 +489,9 @@ typedef struct lop_task_host
 
     /* Loads the GeoPackage tables as Layers panel layers, one per table, as when the user opens the file; does nothing if the file is
      * already loaded. To display the updated contents of a rewritten file, call close_geopackage, then call load_geopackage again. Returns
-     * LOP_OK, LOP_CANCELLED on cancellation or host failure, or LOP_FAILED with a logged reason for an empty path or read failure. */
+     * LOP_OK, LOP_CANCELLED on cancellation or host failure, or LOP_FAILED with a logged reason for an empty path, a read failure, or a load
+     * that ends without the file in the Layers panel because a view was applied, the document was closed or the file was closed or removed
+     * during the load. */
     int (*load_geopackage)(void* context, char const* geopackage_file_path);
 
     /* Removes from the Layers panel and from the view the layers of the GeoPackage at geopackage_file_path, loaded by load_geopackage or by
@@ -510,14 +519,21 @@ typedef struct lop_task_host
      * the integer q = round(r / scale) computed in double precision, so the reconstructed relative coordinate scale * q differs from r
      * by at most half the scale factor, and a point within that distance of a cube face can be stored in the neighbouring cube. lop_tile::x, y and z minus
      * the LAS offsets give the relative positions that the cubes use. Excludes deleted points and, while there is an isolation, the
-     * points outside it; writes the confirmed classes, from 0 to 255. Writes a temporary file next to las_file_path and renames it to
+     * points outside it; writes the confirmed classes, from 0 to 255. The output stores the coordinate reference system definition in Well-Known Text (WKT) format of the written coordinates, if that definition is not empty (see the design
+     * of lop_cloud::crs_wkt), the WKT that export_cloud stores with LOP_EXPORT_WORLD_COORDINATES: the "crs_wkt" key of the
+     * <original file>.transform.json of the cloud or, if that key is absent or empty, lop_cloud::crs_wkt, in a WKT record (LASF_Projection 2112) with
+     * the WKT bit of global_encoding. Requires, at the moment of the call, the lop.exportacion license, or the license of a module of the
+     * extension valid for the publication date of the extension version, with the exportacion_de_nubes permission in the signed store manifest of the extension (the exportacion_de_nubes permission applies to every export format); unlike export_cloud, it does not require edits committed by the
+     * task. Writes a temporary file next to las_file_path and renames it to
      * las_file_path when the export completes, so a failure or a cancellation does not leave a partial file. Also reads the points that editing events confirmed at the moment of the reservation
      * have added to the cloud (see lop_cloud::added_point_count) and thins them in the same cubes as the other points, with
      * edits confirmed before the reservation applied, including edits confirmed after those points were added; the points of undone events are excluded. Reserves the cloud against closure until it returns and shows the fraction of
      * processed points from the selected nodes in the progress bar of the task. Returns LOP_OK, LOP_CANCELLED on cancellation or host
-     * failure, or LOP_FAILED with a logged reason for a cloud that is not open, a remote cloud, a spacing that is not a finite number
-     * greater than 0 that fits in a float (<= FLT_MAX), a cube index outside that interval, a relative coordinate whose absolute value
-     * exceeds 21,474,836.47 cloud units, an empty path, a path that is the .index or .index.points file that the export reads, or a write failure. */
+     * failure, or LOP_FAILED with a logged reason for a cloud that is not open, a remote cloud, a cloud that lop has not yet opened with its
+     * current transformation (for example, while the level of detail for that transformation is still being created), a missing license, a spacing that is not a
+     * finite number greater than 0 that fits in a float (<= FLT_MAX), a cube index outside that interval, a relative coordinate whose
+     * absolute value exceeds 21,474,836.47 cloud units, a WKT of 65535 bytes or more, an empty path, a path that is the .index or
+     * .index.points file that the export reads, or a read or write failure. */
     int (*export_thinned_cloud)(void* context, uint32_t cloud_id, double spacing_cloud_units, char const* las_file_path);
 
     /* Assign, read and replace values and rows of a panel or dialog like the functions of lop_command_host with the same names. get_ui_value
@@ -583,8 +599,9 @@ typedef struct lop_task_host
      * georeference with depth test, without the pixels whose alpha is below 128; without an alpha channel, the pixels whose red, green and
      * blue equal the GDAL_NODATA value, or 0, are transparent. To display the updated contents of a rewritten file, call close_orthophoto,
      * then call load_orthophoto again. Returns LOP_OK, LOP_CANCELLED on cancellation or host failure, or LOP_FAILED with a logged reason
-     * for an empty path, a file that libtiff cannot open or decode, a missing georeference, an invalid world file, more than LOP_MAX_ORTHOPHOTO_PIXELS pixels or
-     * a lack of memory. */
+     * for an empty path, a file that libtiff cannot open or decode, a missing georeference, an invalid world file, more than LOP_MAX_ORTHOPHOTO_PIXELS pixels,
+     * a lack of memory, or a load that ends without the file in the Layers panel because a view was applied, the document was closed or the
+     * file was removed during the load. */
     int (*load_orthophoto)(void* context, char const* tiff_file_path);
 
     /* SDK 0.6. Removes from the Layers panel and from the view the orthophoto of tiff_file_path, loaded by load_orthophoto or by the user;
@@ -608,13 +625,16 @@ typedef struct lop_task_host
      * If the original file is a LAS or LAZ and original_to_world_transform is not the identity, a LAS or LAZ export with world coordinates declares the WKT of the written
      * coordinates or no coordinate reference system, never the GeoTIFF and WKT records (variable length and extended variable length) of the original, which describe the original coordinates.
      * With a WKT of 1 to 65534 bytes the output stores it in a WKT record, and an original earlier than LAS 1.4 becomes a LAS 1.4 with point format 6 (original formats 0 and 1) or 7 (formats 2 and 3);
-     * with an empty WKT or one longer than 65534 bytes, the output keeps the original version and point format unless a written point in original format 0-3 has a classification above 31, a return number above 7, or a number of returns above 7;
+     * with an empty WKT or one longer than 65534 bytes, the output keeps the original version and point format unless a written point in original format 0-3 has a classification above 31, a return number above 7, or a number of returns above 7, or unless the cloud lacks LOP_FIELD_CLASSIFICATION_FLAGS and its level of detail declares classification bytes above 31 (the export then writes the whole byte as the class, with no flags for the original points);
      * it omits the original GeoTIFF and WKT projection records, and lop writes a notice in the Output panel. An output that is not a LAS 1.4 (an original LAS earlier than 1.4 with point format 6 to 8, or a LAS 1.4 with a header shorter than 375 bytes)
      * also omits those records and gets the notice.
      * Requires, at the moment of the call: for a remote cloud, the export permission of its owner ("exportable": true in the entry of
      * the cloud in the project catalog that Lot Of Points Studio writes, read again over HTTPS); and the lop.exportacion license, or the
-     * license of the module of this command together with the format in the export permission of the store manifest of the extension and
-     * a cloud in which this task has committed edits or added points.
+     * license of the module of this command together with the exportacion_de_nubes permission in the signed store manifest of the extension
+     * (the exportacion_de_nubes permission applies to LAS, LAZ and E57) and a cloud in which this task has committed edits or added points.
+     * With a non-empty options->target_crs_wkt (SDK 0.9), lop reprojects every written coordinate from the coordinate reference system of the selected coordinates
+     * (lop_cloud::crs_wkt for LOP_EXPORT_WORLD_COORDINATES) to that system, using the most accurate transformation operation that the installed grids allow and
+     * without asking the user, and the output stores target_crs_wkt as its WKT. The reprojection also applies to the added points, and LAS and LAZ scales and offsets are chosen so that the reprojected coordinates fit in 32-bit integers.
      * Reserves the cloud until it returns: meanwhile the user cannot close it, edit it, or undo or redo its edits, and another task
      * cannot reserve it for editing. Shows the fraction of written points in the progress bar of the task.
      * Writes to a temporary file next to file_path and renames it when it finishes; after a cancellation or a failure, file_path does not
@@ -623,12 +643,15 @@ typedef struct lop_task_host
      * from its level of detail with an original_to_world_transform that is not the identity, a cloud that is not open,
      * a missing permission or license, an empty path, a file_path that designates the original file, the edit log, a file of the
      * confirmed edits or a local level-of-detail file of any cloud open in lop (the comparison follows the filesystem's case-sensitivity rules),
-     * coordinates that do not fit in the 32-bit integers of LAS, or a read or write failure. */
+     * coordinates that do not fit in the 32-bit integers of LAS, a target_crs_wkt (SDK 0.9) that is not a valid coordinate reference system or
+     * is not UTF-8, a cloud without a known coordinate reference system (or with a local one) when target_crs_wkt is not empty, a source and a
+     * target for which no transformation operation is usable with the installed grids, or a read or write failure.
+     * If target_crs_wkt describes a system equivalent to the source system, export_cloud writes the coordinates without reprojecting them. */
     int (*export_cloud)(void* context, uint32_t cloud_id, lop_export_options const* options, char const* file_path,
         lop_export_summary* summary);
 
-    /* SDK 0.6. Sets *allowed to nonzero if export_cloud would accept cloud_id and format now, without reading the cloud, and to zero
-     * otherwise; on zero, if reason is not NULL, *reason points to the reason in English, valid until the task
+    /* SDK 0.6. Sets *allowed to nonzero if export_cloud would accept cloud_id now, without reading the cloud, and to zero
+     * otherwise; format must be LOP_EXPORT_FORMAT_LAS, LOP_EXPORT_FORMAT_LAZ or LOP_EXPORT_FORMAT_E57, and it does not change the answer; when *allowed is zero, if reason is not NULL, *reason points to the reason in English, valid until the task
      * function returns. Returns LOP_OK, LOP_CANCELLED after a host failure, or LOP_FAILED for NULL allowed or a cloud that is not open. */
     int (*can_export_cloud)(void* context, uint32_t cloud_id, uint32_t format, int* allowed, char const** reason);
 
@@ -704,10 +727,10 @@ typedef enum lop_event_type
     LOP_EVENT_START = 1,                /* Delivered once, after create, when lop pushes the command onto its command stack. */
     LOP_EVENT_SET_FOCUS = 2,            /* Delivered after START if the command did not finish during START. */
     LOP_EVENT_LOST_FOCUS = 3,           /* Delivered when lop removes the command from its command stack. */
-    LOP_EVENT_MOUSE_BUTTON_DOWN = 4,    /* Fills mouse_button, double_click, x and y; returning 1 consumes the press. */
-    LOP_EVENT_MOUSE_BUTTON_UP = 5,      /* Fills mouse_button, x and y. */
-    LOP_EVENT_MOUSE_MOVE = 6,           /* Fills is_any_mouse_button_pressed, x and y. */
-    LOP_EVENT_MOUSE_WHEEL = 7,          /* Fills wheel_delta, control, shift, x and y. */
+    LOP_EVENT_MOUSE_BUTTON_DOWN = 4,    /* Fills mouse_button, double_click and the pointer_* fields; returning 1 consumes the press. */
+    LOP_EVENT_MOUSE_BUTTON_UP = 5,      /* Fills mouse_button and the pointer_* fields. */
+    LOP_EVENT_MOUSE_MOVE = 6,           /* Fills is_any_mouse_button_pressed and the pointer_* fields. */
+    LOP_EVENT_MOUSE_WHEEL = 7,          /* Fills wheel_delta, control, shift and the pointer_* fields. */
     LOP_EVENT_KEY_DOWN = 8,             /* Fills key; if on_event returns 0 for Esc, lop finishes the command. */
     LOP_EVENT_REQUEST_PREVIEW = 9,      /* Fills request_id, request_type, has_coordinates and coordinates while a point request with preview waits. */
     LOP_EVENT_REQUEST_COMPLETED = 10,   /* Fills request_id, request_type, result and, with LOP_OK, the field of the request type. */
@@ -854,11 +877,21 @@ typedef struct lop_event
     uint32_t type;                      /* lop_event_type */
 
     uint32_t mouse_button;              /* lop_mouse_button */
-    int double_click;                   /* Nonzero for the second press of a double click. */
-    int is_any_mouse_button_pressed;    /* Nonzero while a mouse button is pressed during LOP_EVENT_MOUSE_MOVE. */
-    double x;                           /* Cursor position in physical pixels of the view, from its top left corner. */
-    double y;
-    int32_t wheel_delta;                /* Wheel rotation in Windows units: 120 per notch, positive away from the user. */
+    int double_click;                   /* Nonzero for the second press of a double click of the mouse; zero for the right controller. */
+    int is_any_mouse_button_pressed;    /* Nonzero while a button is pressed during LOP_EVENT_MOUSE_MOVE. */
+    /* LOP_EVENT_MOUSE_*: the device that points at the scene, the mouse or the right controller of the virtual reality headset, as a ray. The
+     * event does not identify the device. Coordinates are world coordinates. */
+    double pointer_ray_origin[3];       /* Origin of the selection ray; (0, 0, 0) if no document is open. */
+    double pointer_ray_direction[3];    /* Unit direction of the selection ray; (0, 0, 0) if no document is open or the view has not drawn a
+                                         * frame yet. */
+    double pointer_search_cone_half_angle_tangent; /* Tangent of the half angle of the search cone, with its apex at pointer_ray_origin
+                                         * and its axis along pointer_ray_direction, proportional to the search radius in pixels set in lop;
+                                         * 0 if no document is open. */
+    int has_pointer_located_point;      /* Nonzero if the search cone contains a point of a visible cloud or a visible 3D model. */
+    double pointer_located_point[3];    /* The point of a visible cloud or a visible 3D model in the search cone nearest to pointer_ray_origin;
+                                         * (0, 0, 0) if has_pointer_located_point is zero. */
+    int32_t wheel_delta;                /* Wheel rotation in Windows units: 120 per notch, positive away from the user or with the right
+                                         * thumbstick pushed forward. */
     int control;                        /* Nonzero if Ctrl is pressed. */
     int shift;                          /* Nonzero if Shift is pressed. */
     uint32_t key;                       /* LOP_KEY_* */
@@ -1140,6 +1173,19 @@ typedef struct lop_command_host
      * With zero, the initial value, launching such a command finishes this command, unless the command owns its panel (lop_command_panel).
      * Returns LOP_OK, or LOP_FAILED after finish. */
     int (*set_kept_below_new_commands)(void* context, int kept);
+
+    /* SDK 0.9. Starts entering the spherical photo of the document whose capture position is the closest to position, in world
+     * coordinates, if that distance does not exceed the spherical photo radius set in lop, and keeps the current view direction. Returns 1 if lop
+     * starts entering a photo (the entry animation may not have finished); 0 if no photo is within the spherical photo radius set in lop, no document
+     * is open, a coordinate is not finite, or after finish. */
+    int (*enter_spherical_photo_near)(void* context, double const position[3]);
+
+    /* SDK 0.10. With nonzero is_requesting, the command expects input from the device that points at the scene while it is at the top of the
+     * command stack, also without a pending request_point, request_cloud_point or request_geometry: lop draws the ray of the right controller
+     * of the virtual reality headset, delivers LOP_EVENT_MOUSE_* for its trigger, its A button and its wheel steps, and delivers
+     * LOP_EVENT_KEY_DOWN with LOP_KEY_ESCAPE for its B button.
+     * The initial value is 0. Returns LOP_OK, or LOP_FAILED after finish. */
+    int (*set_requesting_pointer_input)(void* context, int is_requesting);
 } lop_command_host;
 
 /* Maximum length of the file_type_name of lop_command_host::request_save_file_path, in bytes of UTF-8, without the terminating null. */
